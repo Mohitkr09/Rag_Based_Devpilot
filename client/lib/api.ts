@@ -1,3 +1,4 @@
+
 export type IndexStatus = "PENDING" | "INDEXING" | "READY" | "FAILED";
 
 export type User = {
@@ -59,28 +60,45 @@ export type ChatMessage = {
   createdAt: string;
 };
 
-
 export class ApiError extends Error {
   status: number;
 
   constructor(status: number, message: string) {
     super(message);
+    this.name = "ApiError";
     this.status = status;
   }
 }
 
-export function getApiBaseUrl() {
-  return process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8080";
+/**
+ * Returns the Spring Boot backend base URL.
+ * Configure NEXT_PUBLIC_API_BASE_URL in .env.local if needed.
+ */
+export function getApiBaseUrl(): string {
+  const baseUrl =
+    process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8080";
+
+  return baseUrl.replace(/\/+$/, "");
 }
 
-export function getGithubLoginUrl() {
+/**
+ * Starts GitHub OAuth through Spring Security.
+ * The backend handles the GitHub client ID and client secret.
+ */
+export function getGithubLoginUrl(): string {
   return `${getApiBaseUrl()}/oauth2/authorization/github`;
 }
 
 async function parseError(res: Response): Promise<string> {
   try {
     const data = await res.json();
-    return data.message ?? data.error ?? res.statusText;
+
+    return (
+      data.message ??
+      data.error ??
+      res.statusText ??
+      "Request failed"
+    );
   } catch {
     return res.statusText || "Request failed";
   }
@@ -90,13 +108,19 @@ export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+  const baseUrl = getApiBaseUrl();
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+
+  const headers = new Headers(init?.headers);
+
+  if (!headers.has("Content-Type") && init?.body !== undefined) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(`${baseUrl}${normalizedPath}`, {
     ...init,
     credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
 
   if (!res.ok) {
@@ -107,32 +131,50 @@ export async function apiFetch<T>(
     return undefined as T;
   }
 
-  return res.json() as Promise<T>;
+  return (await res.json()) as T;
 }
 
 export const api = {
+  // Authentication
   me: () => apiFetch<User>("/api/auth/me"),
+
   logout: () =>
     apiFetch<void>("/api/auth/logout", {
       method: "POST",
     }),
 
+  // Repositories
   listRepos: (refresh = true) =>
     apiFetch<Repository[]>(`/api/repos?refresh=${refresh}`),
-  getRepo: (id: string) => apiFetch<Repository>(`/api/repos/${id}`),
+
+  getRepo: (id: string) =>
+    apiFetch<Repository>(`/api/repos/${encodeURIComponent(id)}`),
+
   startIndex: (id: string) =>
-    apiFetch<Repository>(`/api/repos/${id}/index`, { method: "POST" }),
+    apiFetch<Repository>(
+      `/api/repos/${encodeURIComponent(id)}/index`,
+      { method: "POST" },
+    ),
+
   indexStatus: (id: string) =>
-    apiFetch<IndexStatusResponse>(`/api/repos/${id}/status`),
-   createSession: (repositoryId: string, title?: string) =>
+    apiFetch<IndexStatusResponse>(
+      `/api/repos/${encodeURIComponent(id)}/status`,
+    ),
+
+  // Chat sessions
+  createSession: (repositoryId: string, title?: string) =>
     apiFetch<ChatSession>("/api/chat/sessions", {
       method: "POST",
       body: JSON.stringify({ repositoryId, title }),
     }),
+
   listSessions: (repositoryId: string) =>
     apiFetch<ChatSession[]>(
-      `/api/chat/sessions?repositoryId=${encodeURIComponent(repositoryId)}`
+      `/api/chat/sessions?repositoryId=${encodeURIComponent(repositoryId)}`,
     ),
+
   getMessages: (sessionId: string) =>
-    apiFetch<ChatMessage[]>(`/api/chat/sessions/${sessionId}`),
+    apiFetch<ChatMessage[]>(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
+    ),
 };
